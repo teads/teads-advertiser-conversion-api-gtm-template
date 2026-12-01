@@ -3,6 +3,14 @@ Teads template for Google Tag Manager Server-to-Server for Conversion API
 
 To update this template you can find the appropriate documentation here: https://developers.google.com/tag-manager/templates/gallery#update_your_template
 
+## Click id
+
+The tag takes the click id from the **Click ID Source** variable, then from the URL parameters `dicbo` and `auctid`, then from the `tfpai` cookie.
+
+The Teads pixel stores `tfpai` as base64 of a JSON object, with the Teads click id under the key `teads`. The tag reads that key, through every nested and URL encoded layer, and sends the plain click id. When the cookie holds no Teads click id, the tag sends nothing.
+
+When `tfpai` is in the pixel's format, the tag writes it back in the same format and unencoded, keeping the pixel's other keys. Otherwise it writes the plain click id.
+
 ## Consent Settings
 
 This template supports [Google Consent Mode v2](https://developers.google.com/tag-platform/tag-manager/server-side/consent-mode?hl=fr#server-container-server-side). The **Consent Settings** section provides a configurable checkbox:
