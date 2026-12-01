@@ -280,6 +280,10 @@ const sendHttpRequest = require('sendHttpRequest');
 const JSON = require('JSON');
 const getTimestampMillis = require('getTimestampMillis');
 const generateRandom = require('generateRandom');
+const fromBase64 = require('fromBase64');
+const toBase64 = require('toBase64');
+const decodeUriComponent = require('decodeUriComponent');
+const getType = require('getType');
 
 const TFPAI_COOKIE = { name: 'tfpai', ttl: 2592000 }; // 30 days
 const TFPSI_COOKIE = { name: 'tfpsi', ttl: 1800 }; // 30 minutes
@@ -302,7 +306,7 @@ function generateUUID() {
   return result.replace('y', generateUUIDCharacter);
 }
 
-function setFirstPartyCookie(cookie, value) {
+function setFirstPartyCookie(cookie, value, noEncode) {
   if (data.requireAdStorageConsent && !isAdStorageGranted()) return;
   setCookie(cookie.name, value, {
     domain: 'auto',
@@ -311,43 +315,54 @@ function setFirstPartyCookie(cookie, value) {
     path: '/',
     secure: true,
     samesite: 'none',
-  });
+  }, noEncode === true);
 }
 
-function retrieveAuctidAndSetOrUpdateCookie() {
-  let clickId = null;
+function parsePixelCookieLayer(value) {
+  const unescaped = value.indexOf('%') === -1 ? value : decodeUriComponent(value);
+  const layer = JSON.parse(fromBase64(unescaped || ''));
+  return getType(layer) === 'object' ? layer : undefined;
+}
 
+function readPixelCookieClickId(value) {
+  let clickId = value;
+  let layer = parsePixelCookieLayer(clickId);
+  while (layer) {
+    clickId = getType(layer.teads) === 'string' ? layer.teads : '';
+    layer = parsePixelCookieLayer(clickId);
+  }
+  return clickId;
+}
+
+function writeClickIdCookie(pixelCookie, clickId) {
+  if (!pixelCookie) {
+    setFirstPartyCookie(TFPAI_COOKIE, clickId);
+    return;
+  }
+  pixelCookie.teads = clickId;
+  setFirstPartyCookie(TFPAI_COOKIE, toBase64(JSON.stringify(pixelCookie)), true);
+}
+
+function clickIdFromTagOrUrl() {
   // Check if custom GTM variable is specified (anything other than 'auto')
   if (data.click_id_source && data.click_id_source !== 'auto') {
-    clickId = data.click_id_source;
-    if (clickId) {
-      setFirstPartyCookie(TFPAI_COOKIE, clickId);
-      return clickId;
-    }
+    return data.click_id_source;
   }
 
   const parsedUrl = parseUrl(pageUrl);
+  const searchParams = parsedUrl && parsedUrl.searchParams ? parsedUrl.searchParams : {};
 
   // Auto-detection: dicbo first (Feed-in-TAM), then auctid (existing Teads traffic)
-  const urlDicbo = parsedUrl && parsedUrl.searchParams ? parsedUrl.searchParams.dicbo : undefined;
-  if (urlDicbo) {
-    setFirstPartyCookie(TFPAI_COOKIE, urlDicbo);
-    return urlDicbo;
-  }
+  return searchParams.dicbo || searchParams.auctid;
+}
 
-  const urlAuctid = parsedUrl && parsedUrl.searchParams ? parsedUrl.searchParams.auctid : undefined;
-  if(urlAuctid) {
-    setFirstPartyCookie(TFPAI_COOKIE, urlAuctid);
-    return urlAuctid;
-  } else {
-    const cookieAuctid = getCookieValues(TFPAI_COOKIE.name)[0];
-    if(cookieAuctid) {
-      setFirstPartyCookie(TFPAI_COOKIE, cookieAuctid);
-      return cookieAuctid;
-    }
-  }
+function retrieveAuctidAndSetOrUpdateCookie() {
+  const cookieValue = getCookieValues(TFPAI_COOKIE.name)[0];
+  const clickId = clickIdFromTagOrUrl() || (cookieValue ? readPixelCookieClickId(cookieValue) : undefined);
+  if (!clickId) return null;
 
-  return null;
+  writeClickIdCookie(cookieValue ? parsePixelCookieLayer(cookieValue) : undefined, clickId);
+  return clickId;
 }
 
 function retrieveSessionIdAndSetOrUpdateCookie() {
@@ -731,7 +746,7 @@ scenarios:
 
     runCode(mockData);
 
-    assertApi('setCookie').wasCalledWith("tfpai", "0000-0000-0000-0000", {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'});
+    assertApi('setCookie').wasCalledWith("tfpai", "0000-0000-0000-0000", {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'}, false);
     assertThat(requests[0].body.click_id).isEqualTo('0000-0000-0000-0000');
     assertApi('gtmOnSuccess').wasCalled();
 - name: tfpai cookie - update cookie if there is already one and auctid is present
@@ -751,7 +766,7 @@ scenarios:
 
     runCode(mockData);
 
-    assertApi('setCookie').wasCalledWith("tfpai", "1234-1234-1234-1234", {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'});
+    assertApi('setCookie').wasCalledWith("tfpai", "1234-1234-1234-1234", {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'}, false);
     assertThat(requests[0].body.click_id).isEqualTo('1234-1234-1234-1234');
     assertApi('gtmOnSuccess').wasCalled();
 - name: tfpai cookie - renew cookie if there is already one and auctid is not present
@@ -770,7 +785,7 @@ scenarios:
 
     runCode(mockData);
 
-    assertApi('setCookie').wasCalledWith('tfpai', '0000-0000-0000-0000', {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'});
+    assertApi('setCookie').wasCalledWith('tfpai', '0000-0000-0000-0000', {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'}, false);
     assertThat(requests[0].body.click_id).isEqualTo('0000-0000-0000-0000');
     assertApi('gtmOnSuccess').wasCalled();
 - name: tfpsi cookie - set cookie if there is not
@@ -789,7 +804,7 @@ scenarios:
     runCode(mockData);
 
     assertApi('setCookie').wasCalled();
-    assertApi('setCookie').wasNotCalledWith("tfpsi", "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx", {domain: 'auto', httpOnly: false, 'max-age': 1800, path: '/', secure: true, samesite: 'none'});
+    assertApi('setCookie').wasNotCalledWith("tfpsi", "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx", {domain: 'auto', httpOnly: false, 'max-age': 1800, path: '/', secure: true, samesite: 'none'}, false);
     assertThat(requests[0].body.user_session_id).isNotEmpty();
     assertApi('gtmOnSuccess').wasCalled();
 - name: tfpsi cookie - update cookie if there is already one
@@ -808,7 +823,7 @@ scenarios:
 
     runCode(mockData);
 
-    assertApi('setCookie').wasCalledWith("tfpsi", "4e784302-edbf-47dd-9f74-9c03c3835fe0", {domain: 'auto', httpOnly: false, 'max-age': 1800, path: '/', secure: true, samesite: 'none'});
+    assertApi('setCookie').wasCalledWith("tfpsi", "4e784302-edbf-47dd-9f74-9c03c3835fe0", {domain: 'auto', httpOnly: false, 'max-age': 1800, path: '/', secure: true, samesite: 'none'}, false);
     assertThat(requests[0].body.user_session_id).isEqualTo('4e784302-edbf-47dd-9f74-9c03c3835fe0');
     assertApi('gtmOnSuccess').wasCalled();
 - name: Do nothing if there is no auctid
@@ -843,7 +858,7 @@ scenarios:
 
     runCode(mockData);
 
-    assertApi('setCookie').wasCalledWith("tfpai", "amp_12345", {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'});
+    assertApi('setCookie').wasCalledWith("tfpai", "amp_12345", {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'}, false);
     assertThat(requests[0].body.click_id).isEqualTo('amp_12345');
     assertApi('gtmOnSuccess').wasCalled();
 - name: Feed-in-TAM - dicbo priority over auctid
@@ -861,7 +876,7 @@ scenarios:
 
     runCode(mockData);
 
-    assertApi('setCookie').wasCalledWith("tfpai", "amp_12345", {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'});
+    assertApi('setCookie').wasCalledWith("tfpai", "amp_12345", {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'}, false);
     assertThat(requests[0].body.click_id).isEqualTo('amp_12345');
     assertApi('gtmOnSuccess').wasCalled();
 - name: Click ID Source - custom GTM variable
@@ -880,7 +895,7 @@ scenarios:
 
     runCode(mockData);
 
-    assertApi('setCookie').wasCalledWith("tfpai", "custom_click_123", {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'});
+    assertApi('setCookie').wasCalledWith("tfpai", "custom_click_123", {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'}, false);
     assertThat(requests[0].body.click_id).isEqualTo('custom_click_123');
     assertApi('gtmOnSuccess').wasCalled();
 - name: Click ID Source - GTM variable syntax
@@ -899,7 +914,7 @@ scenarios:
 
     runCode(mockData);
 
-    assertApi('setCookie').wasCalledWith("tfpai", "gtm_var_value_from_datalayer", {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'});
+    assertApi('setCookie').wasCalledWith("tfpai", "gtm_var_value_from_datalayer", {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'}, false);
     assertThat(requests[0].body.click_id).isEqualTo('gtm_var_value_from_datalayer');
     assertApi('gtmOnSuccess').wasCalled();
 - name: ConversionAPI - PageView - Simple call
@@ -1510,7 +1525,7 @@ scenarios:
 
     runCode(mockData);
 
-    assertApi('setCookie').wasCalledWith("tfpai", "0000-0000-0000-0000", {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'});
+    assertApi('setCookie').wasCalledWith("tfpai", "0000-0000-0000-0000", {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'}, false);
     assertApi('gtmOnSuccess').wasCalled();
 - name: Consent - writes cookies when ad_storage denied and consent check disabled
   code: |-
@@ -1528,7 +1543,7 @@ scenarios:
 
     runCode(mockData);
 
-    assertApi('setCookie').wasCalledWith("tfpai", "0000-0000-0000-0000", {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'});
+    assertApi('setCookie').wasCalledWith("tfpai", "0000-0000-0000-0000", {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'}, false);
     assertApi('gtmOnSuccess').wasCalled();
 - name: Consent - Allow event when consent granted
   code: |-
@@ -1651,6 +1666,172 @@ scenarios:
     runCode(mockData);
 
     assertThat(requests[0].body.privacy).isEqualTo({ us_privacy: '1YNN', gpp_string: 'DBABLA~BVQVAAAAAg' });
+    assertApi('gtmOnSuccess').wasCalled();
+- name: Pixel cookie - sends the teads click id of a one layer cookie
+  code: |-
+    mock('getEventData', (key) => key === 'page_location' ? 'https://teads.com' : undefined);
+    mock('setCookie');
+    mock('getCookieValues', ['eyJ0ZWFkcyI6IjRlNzg0MzAyLWVkYmYtNDdkZC05Zjc0LTljMDNjMzgzNWZlMCIsIm91dGJyYWluIjoib2IxIn0=']);
+
+    runCode({
+      token: 'test',
+      buyer_pixel_id: '123',
+      action: 'pageView',
+      is_test: false,
+    });
+
+    assertThat(requests[0].body.click_id).isEqualTo('4e784302-edbf-47dd-9f74-9c03c3835fe0');
+    assertApi('gtmOnSuccess').wasCalled();
+- name: Pixel cookie - sends the teads click id through a URL encoded layer
+  code: |-
+    mock('getEventData', (key) => key === 'page_location' ? 'https://teads.com' : undefined);
+    mock('setCookie');
+    mock('getCookieValues', ['eyJ0ZWFkcyI6ImV5SjBaV0ZrY3lJNklqUmxOemcwTXpBeUxXVmtZbVl0TkRka1pDMDVaamMwTFRsak1ETmpNemd6TldabE1DSXNJbTkxZEdKeVlXbHVJam9pYjJJeEluMCUzRCIsIm91dGJyYWluIjoib2IxIn0=']);
+
+    runCode({
+      token: 'test',
+      buyer_pixel_id: '123',
+      action: 'pageView',
+      is_test: false,
+    });
+
+    assertThat(requests[0].body.click_id).isEqualTo('4e784302-edbf-47dd-9f74-9c03c3835fe0');
+    assertApi('gtmOnSuccess').wasCalled();
+- name: Pixel cookie - sends the teads click id through every nested layer
+  code: |-
+    mock('getEventData', (key) => key === 'page_location' ? 'https://teads.com' : undefined);
+    mock('setCookie');
+    mock('getCookieValues', ['eyJ0ZWFkcyI6ImV5SjBaV0ZrY3lJNkltVjVTakJhVjBaclkzbEpOa2x0VmpWVGFrSmhWakJhY2xremJFcE9hMnh4VlcxNFQyVnRZM2RVV0hCQ1pWVjRXRlp0ZEZwaVZtd3dWR3RTYTJFeGNFUk5SRlpoWVcxTmQxUkdVbk5oYXpGRlZHMXdUbVZ0WkRaVWJHUmhZa1V4UkZOWVRrcGlWR3Q0V2tWa1MyVldiRmhpU0ZaS1lXMDVjRmxxU2twbFJXeDFUVU5WZWxKRFNYTkpiVGt4WkVkS2VWbFhiSFZKYW05cFlqSkplRWx1TUNVelJDSXNJbTkxZEdKeVlXbHVJam9pYjJJeEluMCUzRCIsIm91dGJyYWluIjoib2IxIn0=']);
+
+    runCode({
+      token: 'test',
+      buyer_pixel_id: '123',
+      action: 'pageView',
+      is_test: false,
+    });
+
+    assertThat(requests[0].body.click_id).isEqualTo('4e784302-edbf-47dd-9f74-9c03c3835fe0');
+    assertApi('gtmOnSuccess').wasCalled();
+- name: Pixel cookie - keeps a value that is not base64 JSON
+  code: |-
+    mock('getEventData', (key) => key === 'page_location' ? 'https://teads.com' : undefined);
+    mock('setCookie');
+    mock('getCookieValues', ['eyJ0ZWFkcyI6!!']);
+
+    runCode({
+      token: 'test',
+      buyer_pixel_id: '123',
+      action: 'pageView',
+      is_test: false,
+    });
+
+    assertThat(requests[0].body.click_id).isEqualTo('eyJ0ZWFkcyI6!!');
+    assertApi('gtmOnSuccess').wasCalled();
+- name: Pixel cookie - sends nothing when the cookie holds no teads click id
+  code: |-
+    mock('getEventData', (key) => key === 'page_location' ? 'https://teads.com' : undefined);
+    mock('setCookie');
+    mock('getCookieValues', ['eyJvdXRicmFpbiI6Im9iMSJ9']);
+    const cookiesWritten = [];
+    mock('setCookie', (name) => { cookiesWritten.push(name); });
+
+    runCode({
+      token: 'test',
+      buyer_pixel_id: '123',
+      action: 'pageView',
+      is_test: false,
+    });
+
+    assertThat(requests.length).isEqualTo(0);
+    assertThat(cookiesWritten.indexOf('tfpai')).isEqualTo(-1);
+    assertApi('gtmOnSuccess').wasCalled();
+- name: Pixel cookie - sends nothing when the nested cookie holds no teads click id
+  code: |-
+    mock('getEventData', (key) => key === 'page_location' ? 'https://teads.com' : undefined);
+    mock('setCookie');
+    mock('getCookieValues', ['eyJ0ZWFkcyI6ImV5SnZkWFJpY21GcGJpSTZJbTlpTVNKOSIsIm91dGJyYWluIjoib2IxIn0=']);
+
+    runCode({
+      token: 'test',
+      buyer_pixel_id: '123',
+      action: 'pageView',
+      is_test: false,
+    });
+
+    assertThat(requests.length).isEqualTo(0);
+    assertApi('gtmOnSuccess').wasCalled();
+- name: Pixel cookie - renews the cookie in the pixel format, unencoded and flattened
+  code: |-
+    mock('getEventData', (key) => key === 'page_location' ? 'https://teads.com' : undefined);
+    mock('setCookie');
+    mock('getCookieValues', ['eyJ0ZWFkcyI6ImV5SjBaV0ZrY3lJNkltVjVTakJhVjBaclkzbEpOa2x0VmpWVGFrSmhWakJhY2xremJFcE9hMnh4VlcxNFQyVnRZM2RVV0hCQ1pWVjRXRlp0ZEZwaVZtd3dWR3RTYTJFeGNFUk5SRlpoWVcxTmQxUkdVbk5oYXpGRlZHMXdUbVZ0WkRaVWJHUmhZa1V4UkZOWVRrcGlWR3Q0V2tWa1MyVldiRmhpU0ZaS1lXMDVjRmxxU2twbFJXeDFUVU5WZWxKRFNYTkpiVGt4WkVkS2VWbFhiSFZKYW05cFlqSkplRWx1TUNVelJDSXNJbTkxZEdKeVlXbHVJam9pYjJJeEluMCUzRCIsIm91dGJyYWluIjoib2IxIn0=']);
+
+    runCode({
+      token: 'test',
+      buyer_pixel_id: '123',
+      action: 'pageView',
+      is_test: false,
+    });
+
+    assertApi('setCookie').wasCalledWith('tfpai', 'eyJ0ZWFkcyI6IjRlNzg0MzAyLWVkYmYtNDdkZC05Zjc0LTljMDNjMzgzNWZlMCIsIm91dGJyYWluIjoib2IxIn0=', {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'}, true);
+- name: Pixel cookie - writes the URL click id in the pixel format and keeps its other keys
+  code: |-
+    mock('getEventData', (key) => key === 'page_location' ? 'https://teads.com?auctid=1234-1234-1234-1234' : undefined);
+    mock('setCookie');
+    mock('getCookieValues', ['eyJ0ZWFkcyI6IjRlNzg0MzAyLWVkYmYtNDdkZC05Zjc0LTljMDNjMzgzNWZlMCIsIm91dGJyYWluIjoib2IxIn0=']);
+
+    runCode({
+      token: 'test',
+      buyer_pixel_id: '123',
+      action: 'pageView',
+      is_test: false,
+    });
+
+    assertApi('setCookie').wasCalledWith('tfpai', 'eyJ0ZWFkcyI6IjEyMzQtMTIzNC0xMjM0LTEyMzQiLCJvdXRicmFpbiI6Im9iMSJ9', {domain: 'auto', httpOnly: false, 'max-age': 2592000, path: '/', secure: true, samesite: 'none'}, true);
+    assertThat(requests[0].body.click_id).isEqualTo('1234-1234-1234-1234');
+    assertApi('gtmOnSuccess').wasCalled();
+- name: Pixel cookie - keeps a base64 JSON value that is not an object
+  code: |-
+    mock('getEventData', (key) => key === 'page_location' ? 'https://teads.com' : undefined);
+    mock('setCookie');
+    mock('getCookieValues', ['WyJ0ZWFkcyJd']);
+
+    runCode({
+      token: 'test',
+      buyer_pixel_id: '123',
+      action: 'pageView',
+      is_test: false,
+    });
+
+    assertThat(requests[0].body.click_id).isEqualTo('WyJ0ZWFkcyJd');
+- name: Pixel cookie - keeps a value with a broken percent escape
+  code: |-
+    mock('getEventData', (key) => key === 'page_location' ? 'https://teads.com' : undefined);
+    mock('setCookie');
+    mock('getCookieValues', ['eyJ0ZWFkcyI6%E0%A4%A']);
+
+    runCode({
+      token: 'test',
+      buyer_pixel_id: '123',
+      action: 'pageView',
+      is_test: false,
+    });
+
+    assertThat(requests[0].body.click_id).isEqualTo('eyJ0ZWFkcyI6%E0%A4%A');
+- name: Pixel cookie - sends nothing when the teads key is not a string
+  code: |-
+    mock('getEventData', (key) => key === 'page_location' ? 'https://teads.com' : undefined);
+    mock('setCookie');
+    mock('getCookieValues', ['eyJ0ZWFkcyI6NDJ9']);
+
+    runCode({
+      token: 'test',
+      buyer_pixel_id: '123',
+      action: 'pageView',
+      is_test: false,
+    });
+
+    assertThat(requests.length).isEqualTo(0);
     assertApi('gtmOnSuccess').wasCalled();
 setup: |-
   const JSON = require('JSON');
